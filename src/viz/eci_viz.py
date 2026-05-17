@@ -31,32 +31,36 @@ def eci_comparison_graph(
     """
     fig, ax = plt.subplots()
 
-    for country in country_names:
+    present = [c for c in country_names if c in eci_timeseries]
+    for country in present:
         x = [int(t[0]) for t in eci_timeseries[country]]
         y = [t[1] for t in eci_timeseries[country]]
         ax.plot(x, y, label=country)
+
+    missing = set(country_names) - set(present)
+    if missing:
+        print(f"Warning: countries not in ECI timeseries, skipping: {missing}")
 
     ax.xaxis.set_major_locator(MultipleLocator(1))
     ax.tick_params(axis='x', rotation=45)
     ax.set_ylabel('ECI')
     plt.legend()
-    plt.title('ECI Comparison Among Peer Countries')
 
     if output_path:
         Path(output_path).parent.mkdir(parents=True, exist_ok=True)
         plt.savefig(output_path)
 
     main_final = eci_timeseries[main_country][-1][1]
-    peer_avg = sum(eci_timeseries[c][-1][1] for c in country_names) / len(country_names)
+    peer_avg = sum(eci_timeseries[c][-1][1] for c in present) / max(len(present), 1)
 
-    if main_final > peer_avg:
-        tag = "increased"
-    elif main_final > peer_avg / 2:
-        tag = "similar"
+    if main_final > peer_avg * 1.05:
+        standing = "above the peer average"
+    elif main_final >= peer_avg * 0.95:
+        standing = "comparable to the peer average"
     else:
-        tag = "decreased"
+        standing = "below the peer average"
 
-    return fig, {"[ECI growth quality]": tag}
+    return fig, {"[ECI peer standing]": standing}
 
 
 def gdp_and_eci_graph(
@@ -95,7 +99,6 @@ def gdp_and_eci_graph(
     ax2.plot(shared_years, [eci_by_year[y] for y in shared_years], color='blue', label='ECI')
     ax2.legend(loc='upper right')
 
-    plt.title(f'GDP and ECI Trend for {country_name}')
 
     if output_path:
         Path(output_path).parent.mkdir(parents=True, exist_ok=True)

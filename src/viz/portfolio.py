@@ -14,7 +14,6 @@ import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
-import dataframe_image as dfi
 
 
 def cal_allocation(
@@ -54,6 +53,7 @@ def pie_plot(
     allocations: list[dict],
     budget_labels: list[str] | None = None,
     output_path: str | Path | None = None,
+    img_path: str | Path | None = None,
 ) -> go.Figure:
     """Donut pie chart showing budget allocation at each budget level.
 
@@ -130,8 +130,38 @@ def pie_plot(
     if output_path:
         output_path = Path(output_path)
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        fig.write_image(str(output_path), engine="kaleido")
-        
+        fig.write_html(str(output_path.with_suffix(".html")))
+
+    if img_path:
+        import matplotlib.pyplot as plt
+        import matplotlib.patches as mpatches
+        img_path = Path(img_path)
+        img_path.parent.mkdir(parents=True, exist_ok=True)
+        mfig, axes = plt.subplots(1, num_plots, figsize=(5 * num_plots, 5))
+        if num_plots == 1:
+            axes = [axes]
+        prop_cycle = plt.rcParams["axes.prop_cycle"].by_key()["color"]
+        for i, ax in enumerate(axes):
+            filtered = {k: v for k, v in allocations[i].items() if v > 0}
+            labels = list(filtered.keys())
+            values = list(filtered.values())
+            colors = prop_cycle[:len(labels)]
+            wedges, _ = ax.pie(
+                values, labels=None, colors=colors,
+                wedgeprops={"width": 0.5, "edgecolor": "white"},
+                startangle=90,
+            )
+            ax.text(0, 0, budget_labels[i], ha="center", va="center",
+                    fontsize=14, fontfamily="DejaVu Sans")
+            ax.legend(
+                wedges, [f"{l} ({v})" for l, v in zip(labels, values)],
+                loc="lower center", bbox_to_anchor=(0.5, -0.35),
+                fontsize=10, frameon=False,
+            )
+        mfig.tight_layout()
+        mfig.savefig(str(img_path), bbox_inches="tight", dpi=150)
+        plt.close(mfig)
+
     return fig
 
 
@@ -141,6 +171,7 @@ def eci_growth_plot(
     eci_increments: list,
     output_path: str | Path | None = None,
     budget_labels: list[str] | None = None,
+    img_path: str | Path | None = None,
 ) -> go.Figure:
     """Line plot of ECI over budget spending % for each budget level.
 
@@ -189,8 +220,31 @@ def eci_growth_plot(
     if output_path:
         output_path = Path(output_path)
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        fig.write_image(str(output_path), engine="kaleido")
-        
+        fig.write_html(str(output_path.with_suffix(".html")))
+
+    if img_path:
+        import matplotlib.pyplot as plt
+        img_path = Path(img_path)
+        img_path.parent.mkdir(parents=True, exist_ok=True)
+        colors = plt.rcParams["axes.prop_cycle"].by_key()["color"]
+        mfig, ax = plt.subplots(figsize=(9, 4.5))
+        for i in range(len(percentages)):
+            ax.plot(
+                percentages[i], eci_increments[i],
+                label=budget_labels[i] if i < len(budget_labels) else f"level {i}",
+                color=colors[i % len(colors)],
+                linewidth=2, marker="o", markersize=5,
+            )
+        ax.set_xlabel("Budget Spent (%)", fontfamily="Times New Roman")
+        ax.set_ylabel("ECI", fontfamily="Times New Roman")
+        for label in ax.get_xticklabels() + ax.get_yticklabels():
+            label.set_fontfamily("Times New Roman")
+        ax.legend(loc="lower right", framealpha=0.7)
+        ax.grid(True, alpha=0.3)
+        mfig.tight_layout()
+        mfig.savefig(str(img_path), bbox_inches="tight", dpi=150)
+        plt.close(mfig)
+
     return fig
 
 
@@ -202,7 +256,10 @@ def write_portfolio_table(
     budgets: list[str],
     product_list: list[str],
     output_path: str | Path | None = None,
-) -> None:
+    img_path: str | Path | None = None,
+    total_exports: float | None = None,
+    num_parts: int = 30,
+) -> tuple[str, str, str]:
     """Export a summary table of allocations and ECI increments.
 
     Args:
@@ -213,11 +270,24 @@ def write_portfolio_table(
         budgets           : list of budget labels (e.g. ["5%", "10%"])
         product_list      : full list of products in the matrix
         output_path       : base path for output (e.g. results/table.xlsx)
+        img_path          : if given, save a styled PNG of the table here
+        total_exports     : country's total exports in USD; used to convert step
+                            counts to USD billions.  If None, raw step counts shown.
+        num_parts         : greedy step divisor (default 30)
+
+    Returns:
+        (industry_1, industry_2, industry_3) — top 3 most-allocated products at max budget
 
     Source: cell 148 (write_tableu).
-    Use openpyxl (not xlwt).
-    Also export a PNG of the styled table via dataframe_image.
     """
+    budget_pcts = [float(b.strip("%")) for b in budgets]
+
+    def _fmt_usd(step_count: int, budget_pct: float) -> str:
+        if total_exports is None or step_count == 0:
+            return str(step_count)
+        usd = step_count * (budget_pct / 100) * total_exports / num_parts
+        return f"${usd / 1e9:.2f}B"
+
     # 1. Identify products that were actually allocated something in ANY budget level
     active_products = []
     seen_products = set()
@@ -226,72 +296,85 @@ def write_portfolio_table(
             if alloc.get(product, 0) > 0 and product not in seen_products:
                 active_products.append(product)
                 seen_products.add(product)
-                
-    # 2. Build the DataFrame
-    # Rows: [Products] + [Final ECI]
+
+    # 2. Build header row: "Heuristic Export Growth" shows total budget per column
+    if total_exports is not None:
+        header_vals = [f"${bp / 100 * total_exports / 1e9:.1f}B" for bp in budget_pcts]
+    else:
+        header_vals = budgets
+    row_header = ["Heuristic Export Growth"] + header_vals
+    header_df = pd.DataFrame([row_header], columns=["labels"] + budgets)
+
+    # 3. Product rows (step counts converted to USD if total_exports given)
     rows = []
     for p in active_products:
         row = [p]
-        for i in range(len(all_allocations)):
-            row.append(all_allocations[i].get(p, 0))
+        for i, bp in enumerate(budget_pcts):
+            row.append(_fmt_usd(all_allocations[i].get(p, 0), bp))
         rows.append(row)
-        
-    # Final ECI row
-    row_footer = ["Increased ECI"]
+
+    row_footer = ["Increased ECI (Δ)"]
     for i in range(len(all_eci_increments)):
         row_footer.append(f"{all_eci_increments[i][-1]:.4f}")
-    
-    # Combine into a DF
-    df = pd.DataFrame(rows, columns=["labels"] + budgets)
-    
-    # Add footer row
-    footer_df = pd.DataFrame([row_footer], columns=["labels"] + budgets)
-    df = pd.concat([df, footer_df], ignore_index=True)
-    
-    # 3. Styling for PNG export
-    def style_table(styler):
-        # Alternate row colors
-        styler = styler.apply(
-            lambda x: [
-                "background-color: #bdd6ef" if i % 2 == 1 else "background-color: #dfe9f9"
-                for i in range(len(x))
-            ],
-            axis=0
-        )
-        # Highlight footer
-        styler = styler.apply(
-            lambda x: [
-                "background-color: #2f5597; color: white; font-weight: bold" if i == len(x)-1 else ""
-                for i in range(len(x))
-            ],
-            axis=0
-        )
-        # Style index/labels column
-        styler = styler.set_properties(
-            subset=["labels"],
-            **{"text-align": "left", "font-weight": "bold"}
-        )
-        # Hide index
-        styler = styler.hide(axis="index")
-        return styler
 
-    styled_df = df.style.pipe(style_table)
-    
-    # 4. Export
+    df = pd.DataFrame(rows, columns=["labels"] + budgets)
+    footer_df = pd.DataFrame([row_footer], columns=["labels"] + budgets)
+    df = pd.concat([header_df, df, footer_df], ignore_index=True)
+
+    # 3. Excel export
     if output_path:
         output_path = Path(output_path)
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        
-        # Excel export (using openpyxl)
         excel_path = output_path.with_suffix(".xlsx")
         df.to_excel(excel_path, index=False, engine="openpyxl")
-        
-        # PNG export
-        png_path = output_path.with_suffix(".png")
-        dfi.export(styled_df, str(png_path), table_conversion="matplotlib")
-        
-    if output_path:
-        print(f"Portfolio table for {country} {year} exported to {output_path}")
+        print(f"Portfolio table for {country} {year} exported to {excel_path}")
+
+    # 4. PNG export via dataframe_image
+    if img_path:
+        import dataframe_image as dfi
+        img_path = Path(img_path)
+        img_path.parent.mkdir(parents=True, exist_ok=True)
+
+        n_rows = len(df)
+
+        def _row_bg(col):
+            styles = []
+            for i in range(n_rows):
+                if i == 0:                      # Heuristic Export Growth header row
+                    styles.append("background-color: #1a3a6b; color: white")
+                elif i == n_rows - 1:           # Increased ECI footer
+                    styles.append("background-color: #dfe9f9")
+                else:
+                    styles.append("background-color: #bdd6ef" if i % 2 == 1 else "background-color: #dfe9f9")
+            return styles
+
+        styled = (
+            df.style
+            .apply(_row_bg, axis=0)
+            .set_table_styles([
+                {"selector": "th",
+                 "props": [("background-color", "#4a4a4a"),
+                           ("color", "white"),
+                           ("font-weight", "bold"),
+                           ("text-align", "center"),
+                           ("font-family", "Times New Roman")]},
+                {"selector": "td",
+                 "props": [("font-family", "Times New Roman"),
+                           ("text-align", "center")]},
+            ])
+        )
+        dfi.export(styled, str(img_path), table_conversion="matplotlib")
+        print(f"Portfolio table PNG saved to {img_path}")
+
+    # 5. Return top 3 industries from the highest-budget level (last allocation)
+    top3 = ["", "", ""]
+    if all_allocations:
+        last_alloc = all_allocations[-1]
+        ranked = sorted(last_alloc.items(), key=lambda x: x[1], reverse=True)
+        for k, (name, _) in enumerate(ranked[:3]):
+            top3[k] = name
+
+    return top3[0], top3[1], top3[2]
 
 
 if __name__ == "__main__":

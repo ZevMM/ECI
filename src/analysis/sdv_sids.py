@@ -138,6 +138,7 @@ def sdv_and_sids(
     leading_economies: list | None = None,
     peer_economies: list | None = None,
     output_dir: str | None = None,
+    img_path: str | None = None,
 ) -> dict:
     """Run the full SDV and SIDS analysis for one country and year.
 
@@ -145,11 +146,10 @@ def sdv_and_sids(
         country           : canonical country name
         year              : analysis year (informational; CSV is read from clean_csv_path)
         clean_csv_path    : path to the clean CSV for this year
-        leading_economies : benchmark group of high-ECI countries (e.g. SDV_LEADING from
-                            the notebook config).  Defaults to a built-in list if omitted.
-        peer_economies    : benchmark group of peer/emerging countries (e.g. SDV_EMERGING
-                            from the notebook config).  Defaults to a built-in list if omitted.
+        leading_economies : benchmark group of high-ECI countries
+        peer_economies    : benchmark group of peer/emerging countries
         output_dir        : if given, write the sequential strategy text file here
+        img_path          : if given, save a styled PNG summary table here
 
     Returns:
         {
@@ -190,6 +190,88 @@ def sdv_and_sids(
         _write_strategy(output_dir, country, country_index, product_list, matrix)
 
     return result
+
+
+def export_sdv_comparison_table(
+    countries: list,
+    clean_csv_path: str | Path,
+    img_path: str | Path | None = None,
+) -> None:
+    """Color-coded SDV comparison table matching the original Spring2026 report format.
+
+    Rows   = all product groups, ranked by opportunity gain (descending) per country.
+    Columns = each country in `countries`.
+    Colors  : dark blue (#6d9eeb) = OG > 0, cyan (#00ffff) = OG == 0, white = OG < 0.
+
+    Args:
+        countries      : ordered list of country names to display as columns
+        clean_csv_path : path to the clean CSV for the analysis year
+        img_path       : if given, save styled PNG here
+    """
+    import dataframe_image as dfi
+
+    df = pd.read_csv(clean_csv_path)
+    matrix = df_to_matrix(df)
+
+    country_list, product_list, mcp, product_sum, country_sum = compute_mcp(matrix)
+    mpp = compute_mpp(mcp)
+    pci = compute_pci(mpp)
+    proximity = compute_proximity(mcp, product_sum)
+    distance = compute_distance(mcp, proximity)
+    og = compute_opportunity_gain(mcp, proximity, pci, distance)
+
+    name_cols: dict[str, list] = {}
+    og_cols: dict[str, list] = {}
+    for country in countries:
+        if country not in country_list:
+            continue
+        idx = country_list.index(country)
+        pairs = sorted(
+            zip(product_list, og[idx]),
+            key=lambda x: x[1],
+            reverse=True,
+        )
+        name_cols[country] = [p for p, _ in pairs]
+        og_cols[country]   = [v for _, v in pairs]
+
+    if not name_cols:
+        return
+
+    df_names = pd.DataFrame(name_cols)
+    df_og    = pd.DataFrame(og_cols)
+
+    def _color_row(row):
+        return [
+            "background-color: #6d9eeb" if df_og.loc[row.name, col] > 0
+            else "background-color: #00ffff" if df_og.loc[row.name, col] == 0
+            else ""
+            for col in df_og.columns
+        ]
+
+    styled = (
+        df_names.style
+        .apply(_color_row, axis=1)
+        .set_table_styles([
+            {"selector": "th",
+             "props": [("background-color", "#4a4a4a"),
+                       ("color", "white"),
+                       ("font-weight", "bold"),
+                       ("text-align", "center"),
+                       ("font-family", "Times New Roman"),
+                       ("padding", "5px 10px")]},
+            {"selector": "td",
+             "props": [("font-family", "Times New Roman"),
+                       ("text-align", "center"),
+                       ("padding", "4px 10px"),
+                       ("font-size", "11px")]},
+        ])
+        .hide(axis="index")
+    )
+
+    if img_path:
+        Path(img_path).parent.mkdir(parents=True, exist_ok=True)
+        dfi.export(styled, str(img_path), table_conversion="matplotlib")
+        print(f"SDV comparison table PNG saved to {img_path}")
 
 
 # ---------------------------------------------------------------------------

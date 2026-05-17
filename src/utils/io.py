@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import requests
 
 from utils.names import normalise_country_names
 
@@ -32,7 +33,7 @@ def df_to_matrix(df: pd.DataFrame) -> list[list]:
         values = np.array(row[1:], dtype=str)
         # Strip underscore-encoded missing markers used in some legacy exports
         values = np.char.strip(values, chars="_")
-        if np.min(values.astype(float)) > 0:
+        if np.sum(values.astype(float)) > 0:
             matrix.append(list(row))
     return matrix
 
@@ -41,15 +42,21 @@ def load_clean_csvs(
     clean_dir: str | Path,
     years: list[int],
 ) -> dict[int, list[list]]:
-    """Read clean CSVs for each year and return a dict of {year: matrix}."""
+    """Read clean CSVs for each year and return a dict of {year: matrix}.
+
+    Years with no clean CSV are skipped with a warning rather than raising.
+    """
     clean_dir = Path(clean_dir)
     matrices = {}
     for year in years:
-        path = clean_dir / f"{year}clean.csv"
+        path = clean_dir / f"{year}_clean.csv"
         if not path.exists():
-            raise FileNotFoundError(f"Clean CSV not found: {path}")
+            print(f"Warning: clean CSV not found for {year}, skipping ({path})")
+            continue
         df = pd.read_csv(path)
         matrices[year] = df_to_matrix(df)
+    if not matrices:
+        raise FileNotFoundError(f"No clean CSVs found in {clean_dir} for years {years}")
     return matrices
 
 
@@ -57,13 +64,69 @@ def load_clean_csvs(
 # GDP helpers
 # ---------------------------------------------------------------------------
 
+_WB_GDP_URL = "https://api.worldbank.org/v2/country/all/indicator/NY.GDP.MKTP.CD"
+
+
+def fetch_gdp(output_path: str | Path, years: list[int] | None = None) -> pd.DataFrame:
+    """Fetch GDP (current USD) from the World Bank API and save to CSV.
+
+    The saved CSV has columns: "Country Name", then one column per year
+    (e.g. "2019", "2020", ...).  This matches the format expected by load_gdp().
+    """
+    if years is None:
+        years = list(range(2019, 2025))
+
+    date_range = f"{min(years)}:{max(years)}"
+    params = {"format": "json", "per_page": 500, "date": date_range, "page": 1}
+
+    print(f"Fetching GDP data from World Bank ({date_range})...", flush=True)
+    records: list = []
+    while True:
+        r = requests.get(_WB_GDP_URL, params=params, timeout=60)
+        r.raise_for_status()
+        meta, page_data = r.json()
+        records.extend(page_data)
+        if params["page"] >= meta["pages"]:
+            break
+        params["page"] += 1
+
+    year_strs = [str(y) for y in years]
+    country_data: dict[str, dict] = {}
+    for rec in records:
+        if rec.get("value") is None:
+            continue
+        country_name = rec["country"]["value"]
+        year = rec["date"]
+        if year in year_strs:
+            country_data.setdefault(country_name, {})[year] = rec["value"]
+
+    rows = []
+    for country_name, year_vals in country_data.items():
+        row = {"Country Name": country_name}
+        for y in year_strs:
+            row[y] = year_vals.get(y)
+        rows.append(row)
+
+    df = pd.DataFrame(rows, columns=["Country Name"] + year_strs)
+    df = df.dropna(subset=year_strs, how="all")
+
+    Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+    df.to_csv(output_path, index=False)
+    print(f"GDP data saved: {len(df)} countries -> {output_path}")
+    return df
+
+
 def load_gdp(path: str | Path) -> tuple[pd.DataFrame, dict]:
     """Load the GDP CSV, normalise country names, and build a year-value dict.
+
+    If the file does not exist it is fetched from the World Bank API first.
 
     Returns:
         gdp_df        : normalised DataFrame
         gdp_range_dict: {country_name: [(year_str, value), ...]} for available years
     """
+    if not Path(path).exists():
+        fetch_gdp(path)
     gdp_df = pd.read_csv(path)
     gdp_df = gdp_df.drop(columns=["Country Code", "Series Name"], errors="ignore")
     if "Country Name" in gdp_df.columns:

@@ -15,6 +15,7 @@ COUNTRY_ALIASES: dict[str, str] = {
     "Russian Federation":             "Russia",
     "Korea, Rep.":                    "South Korea",
     "Republic of Korea":              "South Korea",
+    "Rep. of Korea":                  "South Korea",
     "France, Monaco":                 "France",
     "Congo, Dem. Rep.":               "Congo",
     "Congo, Rep.":                    "Congo",

@@ -8,21 +8,21 @@ Distance[c, p] measures how far country c is from being competitive in product p
 import numpy as np
 
 
-def compute_proximity(mcp: list, product_sum: list) -> list:
+def compute_proximity(mcp: list, product_sum: list = None) -> list:
     """Compute the product–product proximity matrix.
 
     Proximity[p, p'] = Σ_c MCP[c,p] · MCP[c,p'] / max(ubiquity[p], ubiquity[p'])
 
-    where ubiquity[p] = Σ_c MCP[c,p]  (= product_sum when computed from the MCP matrix).
+    where ubiquity[p] = Σ_c MCP[c,p]  (number of countries competitive in product p).
 
     Args:
         mcp         : 2-D list (n_countries × n_products) from compute_mcp()
-        product_sum : list of per-product export ubiquity (from compute_mcp)
+        product_sum : unused — kept for API compatibility
 
     Returns: 2-D list (n_products × n_products)
     """
     m = np.array(mcp, dtype=float)
-    kp = np.array(product_sum, dtype=float)     # ubiquity vector
+    kp = m.sum(axis=0)                          # ubiquity: # countries competitive per product
 
     co_occurrence = m.T @ m                     # (n_products, n_products)
     max_ubiquity = np.maximum(kp[:, None], kp[None, :])

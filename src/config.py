@@ -1,3 +1,5 @@
+"""config.py — project-wide constants: paths, year list, and category map."""
+
 from pathlib import Path
 
 # ---------------------------------------------------------------------------
@@ -11,7 +13,7 @@ CLEAN_DIR = DATA_DIR / "clean"  # categorised output:        clean/2022_clean.cs
 # CSV with columns "Country Code" (numeric) and country name
 COUNTRY_CODE_CSV = Path("Country_Code.csv")
 
-YEAR_LIST = [2019, 2020, 2021, 2022, 2023]
+YEAR_LIST = [2019, 2020, 2021, 2022, 2023, 2024]
 
 # ---------------------------------------------------------------------------
 # HS chapter → trade category mapping
@@ -41,21 +43,7 @@ CATEGORY_MAP = {
 }
 
 # ---------------------------------------------------------------------------
-# Report output — Google Docs image slot IDs
-# Each value is the filename expected by the Apps Script that populates the
-# report template.  Update these if the template changes.
+# Report output paths
 # ---------------------------------------------------------------------------
 REPORT_DIR = Path("report")
 IMG_DIR    = REPORT_DIR / "img"
-
-REPORT_IMAGES = {
-    "gdp_comparison":  "kix.2h1zoxev3wer.png",
-    "eci_comparison":  "kix.we5usefgy5tx.png",
-    "gdp_eci_trend":   "kix.kwwogf42gcjl.png",
-    "sdv_sids_table":  "kix.hntjod878mme.png",
-    "soi_regression":  "kix.cqwj8nwgoqtv.png",
-    "soi_scatter":     "kix.lcc2qvnzl4s3.png",
-    "sensitivity_pos": "kix.muhorlhdgh4f.png",
-    "sensitivity_neg": "kix.x2pl31md3ani.png",
-    "portfolio_table": "kix.lg1dve7hm257.png",
-}

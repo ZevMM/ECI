@@ -1,16 +1,17 @@
 """
 retrieve.py — fetch export data from UN Comtrade and merge into per-year mega CSVs.
 
-Two-phase workflow:
-    1. fetch_all_exports()  →  data/raw/{year}/{reporter_code}.csv
-    2. merge_all()          →  data/mega/{year}_mega.csv
+Uses the new UN Comtrade public API (v1) which requires no authentication key.
+Data is fetched at the 2-digit HS chapter level (AG2), which is sufficient for
+the 18-category CATEGORY_MAP aggregation in clean.py.
 
-The mega CSV has one row per HS commodity code and one column per reporter country.
+Two-phase workflow:
+    1. fetch_all_exports()  ->  data/raw/{year}/{reporter_code}.csv
+    2. merge_all()          ->  data/mega/{year}_mega.csv
 """
 
-import csv
+import json
 import time
-import warnings
 from pathlib import Path
 
 import pandas as pd
@@ -21,63 +22,100 @@ from config import COUNTRY_CODE_CSV, MEGA_DIR, RAW_DIR, YEAR_LIST
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
-# Comtrade legacy API — rate limit is roughly 1 req/s for unauthenticated calls.
-_COMTRADE_BASE = "https://comtrade.un.org/api/get"
-API_DELAY = 1.0  # seconds between requests
+_COMTRADE_NEW_BASE = "https://comtradeapi.un.org/public/v1/preview/C/A/HS"
+_COMTRADE_REPORTERS_URL = "https://comtrade.un.org/data/cache/reporterAreas.json"
+
+API_DELAY = 1.2  # seconds between requests (stay within public rate limits)
 
 
 # ---------------------------------------------------------------------------
 # Country codes
 # ---------------------------------------------------------------------------
 
+def fetch_country_codes(output_path=COUNTRY_CODE_CSV):
+    """Fetch reporter country codes from UN Comtrade and save as Country_Code.csv.
+
+    The reporter areas endpoint returns all countries Comtrade tracks, each with
+    a numeric id and a plain-text name.  We skip id=0 (World aggregate) and
+    any non-numeric ids (e.g. 'all').
+    """
+    print("Fetching country codes from UN Comtrade...", flush=True)
+    with requests.Session() as s:
+        r = s.get(_COMTRADE_REPORTERS_URL, verify=False, timeout=30)
+        r.raise_for_status()
+    results = json.loads(r.content.decode("utf-8-sig"))["results"]
+    rows = []
+    for d in results:
+        try:
+            code = int(d["id"])
+        except (ValueError, TypeError):
+            continue
+        if code == 0:
+            continue
+        rows.append({"Country Code": code, "Country": d["text"]})
+    df = pd.DataFrame(rows)
+    Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+    df.to_csv(output_path, index=False, encoding="utf-8")
+    print(f"Country codes saved: {len(df)} reporters -> {output_path}")
+    return df
+
+
 def get_reporter_codes(country_code_csv=COUNTRY_CODE_CSV):
-    return pd.read_csv(country_code_csv, encoding="ISO-8859-1")["Country Code"].values
+    if not Path(country_code_csv).exists():
+        fetch_country_codes(country_code_csv)
+    return pd.read_csv(country_code_csv, encoding="utf-8")["Country Code"].values
 
 
 # ---------------------------------------------------------------------------
-# Single-country fetch
+# Single-country fetch (new Comtrade API, no subscription key required)
 # ---------------------------------------------------------------------------
 
 def fetch_exports(reporter_code, year, raw_dir=RAW_DIR):
-    """Fetch one country/year from Comtrade and save to raw_dir/year/reporter_code.csv.
+    """Fetch 2-digit HS chapter exports for one country/year from the Comtrade API.
 
-    Raises ValueError if the response contains fewer than 20 6-digit HS codes
-    (Comtrade's way of signalling "no data available").
+    Uses the new public preview endpoint (no key required).  Data is requested
+    at the AG2 (2-digit chapter) aggregation level and summed per chapter to
+    remove any duplicate rows caused by sub-partner breakdowns.
+
+    Saves: raw_dir/{year}/{reporter_code}.csv  with columns [commodity_code, dollar_value]
+
+    Raises ValueError when the API returns fewer than 3 chapters — this indicates
+    the country has no meaningful export data for that year.
     """
-    url = (
-        f"{_COMTRADE_BASE}?max=50000&type=C&freq=A&px=HS"
-        f"&ps={year}&r={reporter_code}&p=0&rg=2&cc=ALL&fmt=csv"
-    )
+    params = {
+        "reporterCode": str(reporter_code),
+        "period": str(year),
+        "partnerCode": "0",
+        "cmdCode": "AG2",
+        "flowCode": "X",
+    }
     year_dir = Path(raw_dir) / str(year)
     year_dir.mkdir(parents=True, exist_ok=True)
     out_path = year_dir / f"{reporter_code}.csv"
 
-    with requests.Session() as s:
-        response = s.get(url, verify=False)
-        response.raise_for_status()
+    response = requests.get(_COMTRADE_NEW_BASE, params=params, timeout=30)
+    response.raise_for_status()
 
-    rows = list(csv.reader(response.content.decode("utf-8").splitlines()))
-    if len(rows) < 2:
-        raise ValueError(f"Empty response for reporter={reporter_code}, year={year}")
+    payload = response.json()
+    records = payload.get("data") or []
 
-    header = rows[0]
-    try:
-        code_col = header.index("Commodity Code")
-        value_col = header.index("Trade Value (US$)")
-    except ValueError:
-        # Fallback: hardcoded positions from the legacy Comtrade CSV format
-        code_col, value_col = 21, 31
+    if not records:
+        raise ValueError(f"No data for reporter={reporter_code}, year={year}")
 
-    df = pd.DataFrame(rows[1:], columns=header)[[header[code_col], header[value_col]]]
-    df.columns = ["commodity_code", "dollar_value"]
+    chapter_totals: dict[str, float] = {}
+    for rec in records:
+        code = str(rec.get("cmdCode", "")).zfill(2)
+        value = float(rec.get("fobvalue") or 0.0)
+        chapter_totals[code] = chapter_totals.get(code, 0.0) + value
 
-    # Keep only 6-digit product codes (2-digit codes = chapter totals, etc.)
-    df = df[df["commodity_code"].apply(lambda x: len(str(x)) == 6)].copy()
-    df["dollar_value"] = pd.to_numeric(df["dollar_value"], errors="coerce").fillna(0)
+    if len(chapter_totals) < 3:
+        raise ValueError(
+            f"Too few chapters for reporter={reporter_code}, year={year}: {len(chapter_totals)}"
+        )
 
-    if len(df) < 20:
-        raise ValueError(f"Too few records for reporter={reporter_code}, year={year}")
-
+    df = pd.DataFrame(
+        [{"commodity_code": code, "dollar_value": val} for code, val in chapter_totals.items()]
+    )
     df.to_csv(out_path, index=False)
     return df
 
@@ -95,12 +133,19 @@ def fetch_all_exports(
     """Fetch exports for all countries and years, skipping files that already exist.
 
     Prints '.' for each success and 'X' for each failure (country/year with no data).
+    Skips an entire year if the clean CSV already exists in data/clean/.
     """
+    from config import CLEAN_DIR
     if reporter_codes is None:
         reporter_codes = get_reporter_codes()
 
-    for reporter_code in reporter_codes:
-        for year in year_list:
+    for year in year_list:
+        clean_csv = Path(CLEAN_DIR) / f"{year}_clean.csv"
+        if clean_csv.exists():
+            print(f"[{year}] clean CSV already exists, skipping fetch.")
+            continue
+        print(f"[{year}] fetching {len(reporter_codes)} reporters...", flush=True)
+        for reporter_code in reporter_codes:
             out_path = Path(raw_dir) / str(year) / f"{reporter_code}.csv"
             if out_path.exists():
                 print(".", end="", flush=True)
@@ -113,7 +158,7 @@ def fetch_all_exports(
                 raise
             except Exception:
                 print("X", end="", flush=True)
-    print()
+        print()
 
 
 # ---------------------------------------------------------------------------
@@ -123,12 +168,14 @@ def fetch_all_exports(
 def merge_year(year, raw_dir=RAW_DIR, mega_dir=MEGA_DIR):
     """Merge all country CSVs for a year into a single wide-format mega CSV.
 
-    Rows = HS commodity codes, columns = reporter country codes.
+    Rows = HS commodity codes (2-digit), columns = reporter country codes.
+    Skips silently if the raw directory for this year has no files.
     """
     year_dir = Path(raw_dir) / str(year)
-    files = sorted(year_dir.glob("*.csv"))
+    files = sorted(year_dir.glob("*.csv")) if year_dir.exists() else []
     if not files:
-        raise FileNotFoundError(f"No CSV files in {year_dir}")
+        print(f"Skipping merge for {year}: no raw files in {year_dir}")
+        return None
 
     frames = []
     for f in files:
@@ -151,7 +198,7 @@ def merge_year(year, raw_dir=RAW_DIR, mega_dir=MEGA_DIR):
     Path(mega_dir).mkdir(parents=True, exist_ok=True)
     out_path = Path(mega_dir) / f"{year}_mega.csv"
     mega.to_csv(out_path, index=False)
-    print(f"Merged {year}: {len(mega)} commodity codes, {len(mega.columns) - 1} countries → {out_path}")
+    print(f"Merged {year}: {len(mega)} commodity codes, {len(mega.columns) - 1} countries -> {out_path}")
     return mega
 
 
@@ -161,43 +208,14 @@ def merge_all(year_list=YEAR_LIST, raw_dir=RAW_DIR, mega_dir=MEGA_DIR):
 
 
 # ---------------------------------------------------------------------------
-# Service trade data (separate data source — not integrated into mega CSVs)
+# Service trade data (not integrated into mega CSVs; legacy endpoint may be down)
 # ---------------------------------------------------------------------------
 
-def fetch_services(year, mega_dir=MEGA_DIR):
-    """Fetch total services exports for all countries from Comtrade (EB02 classification).
+def fetch_services(year, mega_dir=None):
+    """Fetch total services exports for all countries from Comtrade.
 
-    Returns a DataFrame with columns [reporter_code, dollar_value].
-    Note: service data uses a different classification than goods (EB02 vs HS)
-    and is stored separately from the goods mega CSVs.
+    Note: the legacy Comtrade services endpoint (EB02) may require authentication.
+    Returns None and prints a warning if the endpoint is unavailable.
     """
-    url = (
-        f"{_COMTRADE_BASE}?max=50000&type=S&freq=A&px=EB02"
-        f"&ps={year}&r=all&p=0&rg=2&cc=200&fmt=csv"
-    )
-    with requests.Session() as s:
-        response = s.get(url, verify=False)
-        response.raise_for_status()
-
-    rows = list(csv.reader(response.content.decode("utf-8").splitlines()))
-    if len(rows) < 2:
-        raise ValueError(f"Empty service response for year={year}")
-
-    header = rows[0]
-    df = pd.DataFrame(rows[1:], columns=header)
-
-    try:
-        reporter_col = header.index("Reporter Code")
-        value_col = header.index("Trade Value (US$)")
-    except ValueError:
-        reporter_col, value_col = 8, 20  # legacy Comtrade service CSV positions
-
-    df = df[[header[reporter_col], header[value_col]]].copy()
-    df.columns = ["reporter_code", "dollar_value"]
-    df["dollar_value"] = pd.to_numeric(df["dollar_value"], errors="coerce").fillna(0)
-
-    Path(mega_dir).mkdir(parents=True, exist_ok=True)
-    out_path = Path(mega_dir) / f"{year}_services.csv"
-    df.to_csv(out_path, index=False)
-    print(f"Services {year}: {len(df)} reporters → {out_path}")
-    return df
+    print(f"Services fetch for {year}: legacy endpoint deprecated — skipping.")
+    return None

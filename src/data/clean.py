@@ -24,7 +24,7 @@ def load_country_names(country_code_csv=COUNTRY_CODE_CSV):
 
     Handles country codes stored as floats (e.g. "4.0") or ints ("4").
     """
-    df = pd.read_csv(country_code_csv, encoding="latin-1")
+    df = pd.read_csv(country_code_csv, encoding="utf-8")
     code_col, name_col = df.columns[0], df.columns[1]
     result = {}
     for _, row in df.iterrows():
@@ -42,13 +42,13 @@ def load_country_names(country_code_csv=COUNTRY_CODE_CSV):
 def _hs_chapter(code_str):
     """Return the two-digit HS chapter as an int for a commodity code string.
 
-    Handles codes stored as float strings (e.g. "70200.0" → chapter 7) or
-    proper zero-padded strings (e.g. "070200" → chapter 7).
+    Handles 2-digit chapter codes (from the new AG2 API fetch), 6-digit codes
+    (legacy), and float strings (e.g. "70200.0" -> chapter 7).
     """
-    # Strip the decimal part that pandas introduces when reading floats,
-    # then zero-pad to 6 digits so the chapter prefix is always chars [0:2].
-    clean = str(code_str).split(".")[0].strip().zfill(6)
-    return int(clean[:2])
+    clean = str(code_str).split(".")[0].strip()
+    if len(clean) <= 2:
+        return int(clean) if clean.isdigit() else 0
+    return int(clean.zfill(6)[:2])
 
 
 # ---------------------------------------------------------------------------
@@ -87,7 +87,7 @@ def clean_mega(mega_csv, country_code_csv=COUNTRY_CODE_CSV, output_path=None):
 
     rows = []
     for col in country_cols:
-        # Normalise "4.0" → "4" before looking up the country name.
+        # Normalise "4.0" -> "4" before looking up the country name.
         code_key = str(int(float(col)))
         country_name = country_names.get(code_key, code_key)
 
@@ -101,7 +101,7 @@ def clean_mega(mega_csv, country_code_csv=COUNTRY_CODE_CSV, output_path=None):
 
     result = pd.DataFrame(rows, columns=["Country"] + categories)
     result.to_csv(output_path, index=False)
-    print(f"Cleaned {mega_csv.name}: {len(result)} countries → {output_path}")
+    print(f"Cleaned {mega_csv.name}: {len(result)} countries -> {output_path}")
     return result
 
 

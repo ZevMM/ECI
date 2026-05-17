@@ -1,5 +1,5 @@
 """
-viz/gdp.py — GDP visualisations.
+viz/gdp.py — GDP visualisations and growth tags.
 
 Source notebook cells: 35 (gdp_comparison_graph), 32 (aagrate)
 """
@@ -24,6 +24,75 @@ def aagrate(values: list[float]) -> float:
     return tot / len(values)
 
 
+def gdp_growth_tags(
+    country: str,
+    gdp_range_dict: dict,
+    peer_countries: list[str],
+    category: str = "emerging",
+) -> dict:
+    """Compute GDP growth rate labels for jsonout.
+
+    Args:
+        country        : main country name
+        gdp_range_dict : {country: [(year_str, value), ...]} from load_gdp()
+        peer_countries : list of comparable countries (used for relative comparison)
+        category       : "developed" or "emerging" — sets growth rate thresholds
+
+    Returns dict with keys:
+        [GDP growth rate]          : AAGR as a percentage string, e.g. "3.4%"
+        [GDP growth quality]       : "high" | "medium" | "low" | "negative"
+        [Relative GDP growth quality]: "above peers" | "with peers" | "below peers"
+    """
+    thresholds = {
+        "developed": (2.0, 4.0),
+        "emerging":  (4.0, 7.0),
+    }
+    lo, hi = thresholds.get(category, thresholds["emerging"])
+
+    def _aagr(name: str) -> float | None:
+        if name not in gdp_range_dict or not gdp_range_dict[name]:
+            return None
+        vals = [float(v) for _, v in gdp_range_dict[name] if v is not None]
+        if len(vals) < 2:
+            return None
+        return aagrate(vals)
+
+    main_rate = _aagr(country)
+    if main_rate is None:
+        return {
+            "[GDP growth rate]": "N/A",
+            "[GDP growth quality]": "unknown",
+            "[Relative GDP growth quality]": "unknown",
+        }
+
+    if main_rate < 0:
+        quality = "negative"
+    elif main_rate < lo:
+        quality = "low"
+    elif main_rate < hi:
+        quality = "medium"
+    else:
+        quality = "high"
+
+    peer_rates = [r for c in peer_countries if c != country and (r := _aagr(c)) is not None]
+    if peer_rates:
+        peer_avg = sum(peer_rates) / len(peer_rates)
+        if main_rate > peer_avg * 1.1:
+            relative = "above"
+        elif main_rate < peer_avg * 0.9:
+            relative = "below"
+        else:
+            relative = "in the middle of"
+    else:
+        relative = "unknown"
+
+    return {
+        "[GDP growth rate]":          f"{main_rate:.1f}%",
+        "[GDP growth quality]":       quality,
+        "[Relative GDP growth quality]": relative,
+    }
+
+
 def gdp_comparison_graph(
     country_names: list[str],
     gdp_range_dict: dict,
@@ -41,6 +110,9 @@ def gdp_comparison_graph(
     fig, ax = plt.subplots()
 
     for country in country_names:
+        if country not in gdp_range_dict:
+            print(f"Warning: {country} not found in GDP data, skipping.")
+            continue
         x = [int(t[0]) for t in gdp_range_dict[country]]
         y = [float(t[1]) / 1e9 for t in gdp_range_dict[country]]
         ax.plot(x, y, label=country)
@@ -49,7 +121,6 @@ def gdp_comparison_graph(
     ax.tick_params(axis='x', rotation=45)
     ax.set_ylabel('GDP in USD (billions)')
     plt.legend()
-    plt.title('GDP Comparison Among Peer Countries')
 
     if output_path:
         Path(output_path).parent.mkdir(parents=True, exist_ok=True)
